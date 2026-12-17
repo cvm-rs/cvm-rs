@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  source-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check workspace metadata
+        run: cargo metadata --no-deps --format-version 1 --locked > /dev/null
+      # Vendor SVD and generated PAC are not distributed with this repository.
+      # Check tracked sources without resolving the missing generated modules.
+      - name: Check handwritten Rust formatting
+        run: git ls-files -z '*.rs' | xargs -0 rustfmt --edition 2021 --config skip_children=true --check
+      # Full generation/build checks require a redistributable SVD/PAC source.
+      # See README.md for the local CVM012x validation commands.

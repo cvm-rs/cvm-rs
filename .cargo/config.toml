@@ -1,0 +1,11 @@
+# Default build target: CVM012x (Cortex-M0+).
+# For CVM014x (Cortex-M4F) pass --target thumbv7em-none-eabihf explicitly.
+[build]
+target = "thumbv6m-none-eabi"
+
+[target.'cfg(all(target_arch = "arm", target_os = "none"))']
+# Flashing and debugging commands go here once the debug probe is set up.
+# SEGGER J-Link supports CVM0126 / CVM0127 / CVM0128 / CVM0129 over SWD with these
+# device names (J-Link software V7.98 or newer), e.g. with a GDB server:
+#   runner = "JLinkGDBServer -if swd -device CVM0128 -port 2331 -singlerun"
+# Until then build only: cargo build --release, then flash with the vendor tooling.

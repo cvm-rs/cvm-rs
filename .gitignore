@@ -1,0 +1,16 @@
+# Build output and the local virtualenv used for svdtools
+/target/
+/.venv-svdtools/
+
+# Generated from the vendor SVD by `make -C svd pac`; always regenerate, never edit.
+/cvm-pac/src/gen/
+
+# Vendor SVD and its patched copy. The redistribution licence is not confirmed yet,
+# so keep the original out of git until it is (patch files in svd/patches are fine).
+/svd/*.svd
+/svd/*.svd.patched
+/svd/*.mmap.txt
+
+# Local vendor reference material; redistribution permission is not confirmed.
+/CVA_MCU_SDK_M01xx_2/
+/docs/**/*.pdf

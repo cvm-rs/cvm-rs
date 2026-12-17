@@ -1,0 +1,15 @@
+[package]
+name = "cvm-hal"
+description = "HAL and Embassy drivers for CVA CHIP CVM01 automotive MCUs"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+cvm-pac = { workspace = true }
+cortex-m = { workspace = true }
+
+[features]
+cvm014x = ["cvm-pac/cvm014x"]
+cvm011x = ["cvm-pac/cvm011x"]
+cvm012x = ["cvm-pac/cvm012x"]
