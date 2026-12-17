@@ -1,61 +1,63 @@
 # cvm-rs
 
-面向曦华科技（CVA CHIP）CVM 系列 MCU 的 Rust PAC、HAL 与 Embassy 生态适配项目。
+English | [简体中文](README.zh-CN.md)
 
-当前首先适配 **CVM012x（Cortex-M0+）**。项目处于早期 bring-up 阶段，尚无已验证的板级支持；CVM011x、CVM014x 的 feature 仅为占位，不代表芯片已受支持。
+Rust PAC, HAL, and Embassy ecosystem integration for CVA CHIP (曦华科技) CVM microcontrollers.
 
-## 当前进度
+The initial target is **CVM012x (Cortex-M0+)**. This project is in early bring-up, with no hardware-validated board support yet. The CVM011x and CVM014x features are placeholders, not supported-device claims.
 
-| 部分 | 状态 |
+## Current status
+
+| Component | Status |
 | --- | --- |
-| CVM012x SVD → PAC | 已通过 svd2rust 严格生成及 `thumbv6m-none-eabi` 编译检查 |
-| PAC 寄存器 API、`Peripherals::take()` | 已接入 |
-| PAC `rt` 集成 | 已接线，但厂商 SVD 没有中断定义，`Interrupt` 为空 |
-| HAL | 当前仅重新导出 PAC，尚无驱动 |
-| 最小 RTT 示例 | 已有源码；构建脚本和链接配置仍待修复，尚未上板验证 |
-| Embassy executor / time driver / async 外设 | 尚未接入 |
+| CVM012x SVD → PAC | Passes strict svd2rust generation and compilation checks for `thumbv6m-none-eabi` |
+| PAC register API and `Peripherals::take()` | Integrated |
+| PAC `rt` integration | Wired up, but the vendor SVD has no interrupt definitions; `Interrupt` is empty |
+| HAL | Only re-exports the PAC; no drivers implemented yet |
+| Minimal RTT example | Source available; build script and linker configuration still need fixes; not tested on hardware |
+| Embassy executor / time driver / async peripherals | Not integrated yet |
 
-编译检查通过不等于寄存器语义、启动流程或硬件行为已经验证。
+Passing compilation checks does not validate register semantics, startup behavior, or hardware operation.
 
-## 项目分层
+## Architecture
 
-沿用 Embassy 生态常见的“寄存器访问 → 芯片 HAL → 应用”分层，不在本仓库重新实现 executor 或通用异步接口。
+The project follows the register access → chip HAL → application layering common in the Embassy ecosystem. It does not reimplement the executor or generic async interfaces.
 
 ```text
-应用与板级示例（examples）
-    ├── embassy-executor：异步任务调度（计划接入）
-    ├── embassy-time：时间接口（计划接入）
-    └── cvm-hal：初始化、外设所有权、驱动、中断与 time driver
-            └── cvm-pac：寄存器、外设单例与芯片中断描述
-                    └── 厂商 SVD + 后续必要的修补
+Applications and board examples (examples)
+    ├── embassy-executor: async task scheduling (planned)
+    ├── embassy-time: time API (planned)
+    └── cvm-hal: initialization, peripheral ownership, drivers, interrupts, time driver
+            └── cvm-pac: registers, peripheral singletons, chip interrupt definitions
+                    └── Vendor SVD + any necessary patches
 ```
 
-| 目录 | 职责 |
+| Directory | Responsibility |
 | --- | --- |
-| `cvm-pac/` | svd2rust 生成代码的包装、芯片 feature、运行时链接支持 |
-| `cvm-hal/` | 芯片级 HAL；后续提供 GPIO、时钟、异步外设与 Embassy time driver |
-| `examples/` | 固件入口、内存布局、板级引脚选择与使用示例 |
-| `svd/` | PAC 生成入口和后续 YAML 修补，不存放可手改的生成代码 |
-| `docs/` | 架构和开发流程文档；本地厂商 PDF 不纳入版本控制 |
-| `.cargo/` | 默认编译目标与后续调试配置 |
-| `.github/workflows/` | 不依赖厂商私有输入的基础 CI |
+| `cvm-pac/` | Wrapper for svd2rust output, chip features, and runtime linker support |
+| `cvm-hal/` | Chip HAL; planned GPIO, clocks, async peripherals, and Embassy time driver |
+| `examples/` | Firmware entry points, memory layout, board pin selection, and usage examples |
+| `svd/` | PAC generation entry point and future YAML patches, not hand-edited generated code |
+| `docs/` | Architecture and development documentation; local vendor PDFs are excluded from version control |
+| `.cargo/` | Default compilation target and future debugging configuration |
+| `.github/workflows/` | Basic CI that does not require private vendor inputs |
 
-### HAL 的规划结构
+### Planned HAL layout
 
-仅在实现对应功能时增加模块，不预先创建空壳：
+Modules will be added when implemented, rather than created as empty scaffolding:
 
-- `lib.rs`：`init(Config)`、外设所有权入口、PAC 导出。
-- `clock`：时钟配置及实际外设频率。
-- `gpio`：输入输出、引脚所有权与复用约束，先同步后中断。
-- `interrupt`：芯片 IRQ 及类型化中断绑定。
-- `time_driver`：对接 `embassy-time-driver` 的硬件时间基准与唤醒。
-- `uart`、`spi`、`i2c` 等：先完成轮询路径，再实现中断驱动的 async API。
+- `lib.rs`: `init(Config)`, peripheral ownership entry point, and PAC export.
+- `clock`: clock configuration and actual peripheral frequencies.
+- `gpio`: input/output, pin ownership, and alternate-function constraints; synchronous first, interrupt support later.
+- `interrupt`: chip IRQs and typed interrupt bindings.
+- `time_driver`: hardware timekeeping and wakeups for `embassy-time-driver`.
+- `uart`, `spi`, `i2c`, etc.: polling paths first, followed by interrupt-driven async APIs.
 
-接口优先兼容 `embedded-hal`、`embedded-hal-async`、`embedded-io` / `embedded-io-async`；相关依赖将在实现时按实际需要引入。Embassy crate 版本需成组选择兼容版本。
+Interfaces should favor compatibility with `embedded-hal`, `embedded-hal-async`, and `embedded-io` / `embedded-io-async`. Dependencies will be introduced as needed during implementation. Embassy crate versions must be selected as a compatible set.
 
-## 开发环境
+## Development environment
 
-需要 Rust stable、`thumbv6m-none-eabi`、rustfmt、GNU Make，以及 **svd2rust 0.37.1**：
+Required: Rust stable, `thumbv6m-none-eabi`, rustfmt, GNU Make, and **svd2rust 0.37.1**:
 
 ```sh
 rustup target add thumbv6m-none-eabi
@@ -63,37 +65,37 @@ rustup component add rustfmt
 cargo install svd2rust --version 0.37.1 --locked
 ```
 
-本仓库的 `rust-toolchain.toml` 和 `.cargo/config.toml` 已配置默认工具链及目标。
+The default toolchain and target are configured in `rust-toolchain.toml` and `.cargo/config.toml`.
 
-### 厂商输入文件
+### Vendor input files
 
-默认生成输入为本地 SDK 中的：
+The default input is the SVD from a local SDK:
 
 ```text
 CVA_MCU_SDK_M01xx_2/utilities/SVD/CVM012x.svd
 ```
 
-SDK、SVD 和 PDF 的再分发许可尚未确认，因此不随仓库提交。请从合法获取的厂商 SDK 提供输入。生成的 PAC 同样不随仓库提交；**首次检出后必须先生成，再编译**。
+Redistribution permission for the SDK, SVDs, and PDFs has not been confirmed, so they are not committed. Supply the input from a lawfully obtained vendor SDK. Generated PAC files are also excluded; **generate them before compiling a fresh checkout**.
 
-## 生成和使用 PAC
+## Generating and using the PAC
 
-在仓库根目录执行：
+Run from the repository root:
 
 ```sh
 make -C svd pac
 ```
 
-也可以使用其他位置的原始或已修补 SVD：
+To use an original or patched SVD from another location:
 
 ```sh
 make -C svd pac SVD=/absolute/path/to/CVM012x.svd
 ```
 
-生成结果位于 `cvm-pac/src/gen/cvm012x/`。不要手工编辑；修改应发生在生成配置或 SVD 修补层。
+Output goes to `cvm-pac/src/gen/cvm012x/`. Do not edit it by hand; make changes in the generation configuration or SVD patch layer.
 
-生成使用严格检查和 legacy 命名规则：后者用于避免 ADC 的 `SC2` / `SC_2` 等名称在 Rust 类型转换时发生冲突。当前 Makefile 仅支持 CVM012x，尚未实现自动 YAML patch 流程。
+Generation uses strict checks and legacy identifier formatting. The latter prevents Rust type-name collisions between ADC registers such as `SC2` / `SC_2`. The Makefile currently supports only CVM012x and does not yet apply YAML patches automatically.
 
-### 编译检查
+### Compilation checks
 
 ```sh
 cargo check -p cvm-pac --features cvm012x
@@ -102,7 +104,7 @@ cargo check -p cvm-pac --no-default-features --features cvm012x
 cargo check -p cvm-hal --features cvm012x
 ```
 
-在应用的 `Cargo.toml` 中：
+In an application's `Cargo.toml`:
 
 ```toml
 [dependencies]
@@ -113,14 +115,14 @@ cvm-pac = { path = "../cvm-pac", features = ["cvm012x"] }
 let peripherals = cvm_pac::Peripherals::take().unwrap();
 ```
 
-- 芯片 feature 必须且只能选择一个。
-- 默认 `critical-section` feature 提供安全的 `Peripherals::take()`；最终应用需提供临界区实现。当前 workspace 的 `cortex-m` 已启用单核实现，后续若接入 RTOS 或其他实现应重新审视，不能重复选择。
-- `rt` 启用 `cortex-m-rt/device` 和生成代码的运行时支持，并提供 `device.x` 的链接搜索路径。
-- **当前没有外设 IRQ 描述，不能仅凭启用 `rt` 就使用 UART / 定时器中断。**
+- Select exactly one chip feature.
+- The default `critical-section` feature provides safe `Peripherals::take()`. The final application must supply a critical-section implementation. The workspace currently enables the single-core implementation in `cortex-m`; revisit this if integrating an RTOS or another implementation, and do not enable conflicting implementations.
+- `rt` enables `cortex-m-rt/device`, runtime support in the generated code, and a linker search path for `device.x`.
+- **Peripheral IRQ definitions are currently missing. Enabling `rt` alone does not make UART or timer interrupts usable.**
 
-### 可选：查看 SVD
+### Optional: inspecting the SVD
 
-生成 PAC 不需要 Python。查看寄存器布局或后续编写 YAML patch 时，可使用 Python 版 svdtools：
+Python is not required to generate the PAC. To inspect the register map or work on YAML patches, use the Python svdtools package:
 
 ```sh
 python3.12 -m venv .venv-svdtools
@@ -130,34 +132,34 @@ svd mmap CVA_MCU_SDK_M01xx_2/utilities/SVD/CVM012x.svd
 svd interrupts CVA_MCU_SDK_M01xx_2/utilities/SVD/CVM012x.svd
 ```
 
-Python 包名是 `svdtools`，命令名是 `svd`。使用 Python 3.12 是为了兼容该版本依赖的 lxml 4.x。
+The Python package is named `svdtools`, but its CLI is `svd`. Python 3.12 is used for compatibility with this release's lxml 4.x dependency.
 
-## Bring-up 顺序
+## Bring-up sequence
 
-1. 确定完整芯片型号、封装、开发板、调试器及测试引脚。
-2. 核对 `examples/memory.x`，修复示例构建脚本及链接配置。
-3. 对照厂商启动代码确认看门狗、ECC 和复位时钟要求；部分工作可能必须早于普通 Rust 入口执行。
-4. 烧录最小程序，确认能稳定进入入口、输出 RTT。
-5. 用 PAC 验证 GPIO，再封装同步 HAL。
-6. 对照厂商 IRQ 定义与启动向量表补齐 SVD 中断信息。
-7. 接入 Embassy executor、time driver，再扩展异步 UART 等驱动。
+1. Identify the exact chip, package, board, debug probe, and test pins.
+2. Verify `examples/memory.x` and fix the example build script and linker configuration.
+3. Check watchdog, ECC, and reset-clock requirements against vendor startup code. Some initialization may need to run before the normal Rust entry point.
+4. Flash a minimal program and verify reliable entry and RTT output.
+5. Validate GPIO through the PAC, then wrap it in a synchronous HAL.
+6. Complete the SVD interrupt definitions using vendor IRQ declarations and startup vectors.
+7. Integrate the Embassy executor and time driver, then add async UART and other drivers.
 
-当前不提供通用烧录命令：烧录方式和内存布局必须按实际芯片及调试器确定。不要把 `cargo check` 当作固件链接或硬件验证。
+There is no generic flashing command yet: flashing and memory layout depend on the actual chip and probe. `cargo check` is not a substitute for firmware linking or hardware validation.
 
-## 检查与 CI
+## Checks and CI
 
-本地生成 PAC 后执行：
+After generating the PAC locally:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy -p cvm-pac -p cvm-hal --features cvm012x -- -D warnings
 ```
 
-由于干净检出不包含厂商 SVD 和生成代码，当前 CI 只检查 workspace 元数据及手写 Rust 文件格式，不声称验证固件或完整 PAC 编译。后续解决可再分发的 SVD / PAC 来源后，再加入可重复的生成与编译 CI。
+A fresh checkout contains neither the vendor SVD nor generated code. CI therefore checks only workspace metadata and handwritten Rust formatting; it does not claim to validate firmware or full PAC compilation. Reproducible generation and compilation checks can be added once a redistributable SVD / PAC source is available.
 
-## 贡献约束
+## Contribution guidelines
 
-- 寄存器地址、位定义、IRQ 和内存布局必须有厂商资料依据，不猜测。
-- 保持厂商原始 SVD 不变，以可审查的补丁记录修正。
-- 不提交 SDK、厂商 PDF、本地虚拟环境、构建产物或生成代码。
-- 涉及硬件行为时，记录测试芯片、板卡和验证结果，区分“编译通过”和“硬件验证通过”。
+- Register addresses, bit definitions, IRQs, and memory layouts must be grounded in vendor documentation, not guesses.
+- Keep the original vendor SVD unchanged and record corrections in reviewable patches.
+- Do not commit the SDK, vendor PDFs, local virtual environments, build artifacts, or generated code.
+- For hardware-related changes, record the chip, board, and validation results. Distinguish compilation checks from hardware validation.
