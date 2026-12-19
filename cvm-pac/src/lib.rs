@@ -4,10 +4,11 @@
 //! CVM012x registers are generated from the vendor SDK SVD using svd2rust
 //! 0.37.1. Run `make -C svd pac` from the repository root before building.
 //! Generated files live in `src/gen/cvm012x/` and must not be edited by hand.
-//! Override the Make variable `SVD` to generate from a patched SVD instead.
+//! Override the Make variable `SVD` to select another input SVD.
 //!
-//! The vendor SVD contains no interrupts: the generated `Interrupt` enum is
-//! empty. The `rt` feature does not yet provide peripheral interrupt handlers.
+//! Generation adds 32 IRQ definitions checked against the vendor CMSIS header
+//! and startup vector table. `rt` enables their vector table and handler bindings.
+//! This does not initialize peripherals or enable their interrupts in the NVIC.
 //! CVM011x and CVM014x remain placeholders.
 //!
 //! The default `critical-section` feature enables `Peripherals::take()`.
@@ -28,6 +29,12 @@ pub use cvm012x::*;
 
 #[cfg(feature = "cvm012x")]
 pub use cvm012x::generic::*;
+
+// --make-mod omits the crate-level runtime exports normally emitted by svd2rust.
+#[cfg(all(feature = "cvm012x", feature = "rt"))]
+pub use cortex_m_rt::interrupt;
+#[cfg(all(feature = "cvm012x", feature = "rt"))]
+pub use cvm012x::Interrupt as interrupt;
 
 #[cfg(all(feature = "cvm014x", feature = "cvm011x"))]
 compile_error!("Enable exactly one chip feature: cvm014x, cvm011x or cvm012x");

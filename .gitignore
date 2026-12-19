@@ -14,3 +14,5 @@
 # Local vendor reference material; redistribution permission is not confirmed.
 /CVA_MCU_SDK_M01xx_2/
 /docs/**/*.pdf
+/docs/**/*.zip
+__pycache__/

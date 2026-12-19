@@ -1,0 +1,133 @@
+{
+  "device": "M012x",
+  "interrupts": [
+    {
+      "name": "DMA0",
+      "value": 0
+    },
+    {
+      "name": "DMA1",
+      "value": 1
+    },
+    {
+      "name": "DMA2",
+      "value": 2
+    },
+    {
+      "name": "DMA3",
+      "value": 3
+    },
+    {
+      "name": "DMA_Error",
+      "value": 4
+    },
+    {
+      "name": "FHU",
+      "value": 5
+    },
+    {
+      "name": "RTC_Alarm",
+      "value": 6
+    },
+    {
+      "name": "RTC_Seconds",
+      "value": 7
+    },
+    {
+      "name": "LPTMR",
+      "value": 8
+    },
+    {
+      "name": "PORT",
+      "value": 9
+    },
+    {
+      "name": "CAN_ORed",
+      "value": 10
+    },
+    {
+      "name": "CAN_ORed_0_31_MB",
+      "value": 11
+    },
+    {
+      "name": "CAN_ORed_32_63_MB",
+      "value": 12
+    },
+    {
+      "name": "MFT0_Ch0_Ch5",
+      "value": 13
+    },
+    {
+      "name": "MFT0_Fault",
+      "value": 14
+    },
+    {
+      "name": "MFT0_Ovf_Reload",
+      "value": 15
+    },
+    {
+      "name": "MFT1_Ch0_Ch5",
+      "value": 16
+    },
+    {
+      "name": "MFT1_Fault",
+      "value": 17
+    },
+    {
+      "name": "MFT1_Ovf_Reload",
+      "value": 18
+    },
+    {
+      "name": "FTFC",
+      "value": 19
+    },
+    {
+      "name": "PDB",
+      "value": 20
+    },
+    {
+      "name": "LPIT",
+      "value": 21
+    },
+    {
+      "name": "CMU",
+      "value": 22
+    },
+    {
+      "name": "WDOG",
+      "value": 23
+    },
+    {
+      "name": "RCM",
+      "value": 24
+    },
+    {
+      "name": "I2C",
+      "value": 25
+    },
+    {
+      "name": "SPI0",
+      "value": 26
+    },
+    {
+      "name": "SPI1",
+      "value": 27
+    },
+    {
+      "name": "ADC",
+      "value": 28
+    },
+    {
+      "name": "UART0_RxTx",
+      "value": 29
+    },
+    {
+      "name": "UART1_RxTx",
+      "value": 30
+    },
+    {
+      "name": "TOUCH",
+      "value": 31
+    }
+  ]
+}

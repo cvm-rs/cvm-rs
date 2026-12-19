@@ -12,8 +12,8 @@ The initial target is **CVM012x (Cortex-M0+)**. This project is in early bring-u
 | --- | --- |
 | CVM012x SVD → PAC | Passes strict svd2rust generation and compilation checks for `thumbv6m-none-eabi` |
 | PAC register API and `Peripherals::take()` | Integrated |
-| PAC `rt` integration | Wired up, but the vendor SVD has no interrupt definitions; `Interrupt` is empty |
-| HAL | Only re-exports the PAC; no drivers implemented yet |
+| PAC `rt` integration | 32 IRQs added from the SDK header and startup vectors; not hardware-tested |
+| HAL | Embassy `Peri` resources and singleton entry point integrated; no drivers yet |
 | Minimal RTT example | Source available; build script and linker configuration still need fixes; not tested on hardware |
 | Embassy executor / time driver / async peripherals | Not integrated yet |
 
@@ -37,10 +37,23 @@ Applications and board examples (examples)
 | `cvm-pac/` | Wrapper for svd2rust output, chip features, and runtime linker support |
 | `cvm-hal/` | Chip HAL; planned GPIO, clocks, async peripherals, and Embassy time driver |
 | `examples/` | Firmware entry points, memory layout, board pin selection, and usage examples |
-| `svd/` | PAC generation entry point and future YAML patches, not hand-edited generated code |
+| `svd/` | PAC generation entry point and IRQ patches, not hand-edited generated code |
 | `docs/` | Architecture and development documentation; local vendor PDFs are excluded from version control |
 | `.cargo/` | Default compilation target and future debugging configuration |
 | `.github/workflows/` | Basic CI that does not require private vendor inputs |
+
+### HAL resources
+
+The HAL uses `peripherals!` and `Peri` from pinned `embassy-hal-internal = 0.5.0`.
+The list in `cvm-hal/src/peripherals.rs` expands at crate root into the
+`peripherals` module and `Peripherals` struct. It currently covers the PinMux
+V1.2 LQFP-48 pins and UART0, not the QFN-32 pin set.
+
+`let p = cvm_hal::init();` only acquires ownership and reserves the PAC singletons.
+It panics on repeated acquisition or if the PAC was already taken. It does not yet
+configure clocks, pins, or peripherals. Drivers accept `Peri<'_, T>`; use
+`p.PA00.reborrow()` for a temporary borrow. The optional `defmt` feature enables
+resource formatting.
 
 ### Planned HAL layout
 
@@ -57,7 +70,7 @@ Interfaces should favor compatibility with `embedded-hal`, `embedded-hal-async`,
 
 ## Development environment
 
-Required: Rust stable, `thumbv6m-none-eabi`, rustfmt, GNU Make, and **svd2rust 0.37.1**:
+Required: Rust stable, `thumbv6m-none-eabi`, rustfmt, GNU Make, Python 3, and **svd2rust 0.37.1**:
 
 ```sh
 rustup target add thumbv6m-none-eabi
@@ -93,7 +106,7 @@ make -C svd pac SVD=/absolute/path/to/CVM012x.svd
 
 Output goes to `cvm-pac/src/gen/cvm012x/`. Do not edit it by hand; make changes in the generation configuration or SVD patch layer.
 
-Generation uses strict checks and legacy identifier formatting. The latter prevents Rust type-name collisions between ADC registers such as `SC2` / `SC_2`. The Makefile currently supports only CVM012x and does not yet apply YAML patches automatically.
+Generation uses strict checks and legacy identifier formatting. The latter prevents Rust type-name collisions between ADC registers such as `SC2` / `SC_2`. The Makefile currently supports only CVM012x. It first uses the Python standard library to add the 32 IRQs from `svd/patches/cvm012x-irqs.json` to `target/svd/CVM012x.svd`, then generates the PAC, leaving the original SVD unchanged. See the [IRQ source record](docs/cvm012x-irqs.md).
 
 ### Compilation checks
 
@@ -118,11 +131,11 @@ let peripherals = cvm_pac::Peripherals::take().unwrap();
 - Select exactly one chip feature.
 - The default `critical-section` feature provides safe `Peripherals::take()`. The final application must supply a critical-section implementation. The workspace currently enables the single-core implementation in `cortex-m`; revisit this if integrating an RTOS or another implementation, and do not enable conflicting implementations.
 - `rt` enables `cortex-m-rt/device`, runtime support in the generated code, and a linker search path for `device.x`.
-- **Peripheral IRQ definitions are currently missing. Enabling `rt` alone does not make UART or timer interrupts usable.**
+- `rt` provides peripheral vectors and handler bindings. Interrupt use still requires peripheral configuration, pending-state handling, and NVIC enabling; hardware behavior has not been tested.
 
 ### Optional: inspecting the SVD
 
-Python is not required to generate the PAC. To inspect the register map or work on YAML patches, use the Python svdtools package:
+IRQ patching requires only the Python 3 standard library. To optionally inspect the register map or work on YAML patches, use the Python svdtools package:
 
 ```sh
 python3.12 -m venv .venv-svdtools
@@ -141,7 +154,7 @@ The Python package is named `svdtools`, but its CLI is `svd`. Python 3.12 is use
 3. Check watchdog, ECC, and reset-clock requirements against vendor startup code. Some initialization may need to run before the normal Rust entry point.
 4. Flash a minimal program and verify reliable entry and RTT output.
 5. Validate GPIO through the PAC, then wrap it in a synchronous HAL.
-6. Complete the SVD interrupt definitions using vendor IRQ declarations and startup vectors.
+6. Validate the added IRQ vector bindings and actual interrupt behavior.
 7. Integrate the Embassy executor and time driver, then add async UART and other drivers.
 
 There is no generic flashing command yet: flashing and memory layout depend on the actual chip and probe. `cargo check` is not a substitute for firmware linking or hardware validation.
@@ -155,7 +168,7 @@ cargo fmt --all -- --check
 cargo clippy -p cvm-pac -p cvm-hal --features cvm012x -- -D warnings
 ```
 
-A fresh checkout contains neither the vendor SVD nor generated code. CI therefore checks only workspace metadata and handwritten Rust formatting; it does not claim to validate firmware or full PAC compilation. Reproducible generation and compilation checks can be added once a redistributable SVD / PAC source is available.
+A fresh checkout contains neither the vendor SVD nor generated code. CI therefore checks workspace metadata, handwritten Rust formatting, and IRQ patch regression tests using synthetic inputs; it does not claim to validate firmware or full PAC compilation. Reproducible generation and compilation checks can be added once a redistributable SVD / PAC source is available.
 
 ## Contribution guidelines
 

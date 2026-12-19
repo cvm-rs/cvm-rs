@@ -12,8 +12,8 @@
 | --- | --- |
 | CVM012x SVD → PAC | 已通过 svd2rust 严格生成及 `thumbv6m-none-eabi` 编译检查 |
 | PAC 寄存器 API、`Peripherals::take()` | 已接入 |
-| PAC `rt` 集成 | 已接线，但厂商 SVD 没有中断定义，`Interrupt` 为空 |
-| HAL | 当前仅重新导出 PAC，尚无驱动 |
+| PAC `rt` 集成 | 已从 SDK 头文件和启动向量表补齐 32 个 IRQ，尚未上板验证 |
+| HAL | 已接入 Embassy `Peri` 资源模型与单例入口，尚无驱动 |
 | 最小 RTT 示例 | 已有源码；构建脚本和链接配置仍待修复，尚未上板验证 |
 | Embassy executor / time driver / async 外设 | 尚未接入 |
 
@@ -37,10 +37,20 @@
 | `cvm-pac/` | svd2rust 生成代码的包装、芯片 feature、运行时链接支持 |
 | `cvm-hal/` | 芯片级 HAL；后续提供 GPIO、时钟、异步外设与 Embassy time driver |
 | `examples/` | 固件入口、内存布局、板级引脚选择与使用示例 |
-| `svd/` | PAC 生成入口和后续 YAML 修补，不存放可手改的生成代码 |
+| `svd/` | PAC 生成入口和 IRQ 修补表，不存放可手改的生成代码 |
 | `docs/` | 架构和开发流程文档；本地厂商 PDF 不纳入版本控制 |
 | `.cargo/` | 默认编译目标与后续调试配置 |
 | `.github/workflows/` | 不依赖厂商私有输入的基础 CI |
+
+### HAL 资源入口
+
+HAL 使用 `embassy-hal-internal = 0.5.0` 的 `peripherals!` 和 `Peri`，资源清单位于
+`cvm-hal/src/peripherals.rs`，在 crate 根部展开为 `peripherals` 模块和 `Peripherals`。
+当前清单为 PinMux V1.2 的 LQFP-48 引脚及 UART0，不适用于 QFN-32 的引脚集合。
+
+`let p = cvm_hal::init();` 仅获取资源所有权，同时占用 PAC 单例；重复调用或此前已
+取得 PAC 都会 panic。目前不配置时钟、引脚或外设。驱动接收 `Peri<'_, T>`，
+可使用 `p.PA00.reborrow()` 临时借用资源。可选 `defmt` feature 启用资源格式化。
 
 ### HAL 的规划结构
 
@@ -57,7 +67,7 @@
 
 ## 开发环境
 
-需要 Rust stable、`thumbv6m-none-eabi`、rustfmt、GNU Make，以及 **svd2rust 0.37.1**：
+需要 Rust stable、`thumbv6m-none-eabi`、rustfmt、GNU Make、Python 3，以及 **svd2rust 0.37.1**：
 
 ```sh
 rustup target add thumbv6m-none-eabi
@@ -93,7 +103,7 @@ make -C svd pac SVD=/absolute/path/to/CVM012x.svd
 
 生成结果位于 `cvm-pac/src/gen/cvm012x/`。不要手工编辑；修改应发生在生成配置或 SVD 修补层。
 
-生成使用严格检查和 legacy 命名规则：后者用于避免 ADC 的 `SC2` / `SC_2` 等名称在 Rust 类型转换时发生冲突。当前 Makefile 仅支持 CVM012x，尚未实现自动 YAML patch 流程。
+生成使用严格检查和 legacy 命名规则：后者用于避免 ADC 的 `SC2` / `SC_2` 等名称在 Rust 类型转换时发生冲突。当前 Makefile 仅支持 CVM012x，会先用 Python 标准库将 `svd/patches/cvm012x-irqs.json` 的 32 个 IRQ 补入 `target/svd/CVM012x.svd`，再生成 PAC；原始 SVD 保持不变。来源与编号见 [IRQ 核对记录](docs/cvm012x-irqs.md)。
 
 ### 编译检查
 
@@ -118,11 +128,11 @@ let peripherals = cvm_pac::Peripherals::take().unwrap();
 - 芯片 feature 必须且只能选择一个。
 - 默认 `critical-section` feature 提供安全的 `Peripherals::take()`；最终应用需提供临界区实现。当前 workspace 的 `cortex-m` 已启用单核实现，后续若接入 RTOS 或其他实现应重新审视，不能重复选择。
 - `rt` 启用 `cortex-m-rt/device` 和生成代码的运行时支持，并提供 `device.x` 的链接搜索路径。
-- **当前没有外设 IRQ 描述，不能仅凭启用 `rt` 就使用 UART / 定时器中断。**
+- `rt` 已提供外设向量表和中断绑定；使用中断仍需配置外设、清除挂起状态并启用相应 NVIC IRQ，尚未完成硬件验证。
 
 ### 可选：查看 SVD
 
-生成 PAC 不需要 Python。查看寄存器布局或后续编写 YAML patch 时，可使用 Python 版 svdtools：
+IRQ 修补仅需要 Python 3 标准库，无需安装 Python 包。查看寄存器布局或后续编写 YAML patch 时，可选用 Python 版 svdtools：
 
 ```sh
 python3.12 -m venv .venv-svdtools
@@ -141,7 +151,7 @@ Python 包名是 `svdtools`，命令名是 `svd`。使用 Python 3.12 是为了�
 3. 对照厂商启动代码确认看门狗、ECC 和复位时钟要求；部分工作可能必须早于普通 Rust 入口执行。
 4. 烧录最小程序，确认能稳定进入入口、输出 RTT。
 5. 用 PAC 验证 GPIO，再封装同步 HAL。
-6. 对照厂商 IRQ 定义与启动向量表补齐 SVD 中断信息。
+6. 验证已补齐的 IRQ 向量绑定与实际中断行为。
 7. 接入 Embassy executor、time driver，再扩展异步 UART 等驱动。
 
 当前不提供通用烧录命令：烧录方式和内存布局必须按实际芯片及调试器确定。不要把 `cargo check` 当作固件链接或硬件验证。
@@ -155,7 +165,7 @@ cargo fmt --all -- --check
 cargo clippy -p cvm-pac -p cvm-hal --features cvm012x -- -D warnings
 ```
 
-由于干净检出不包含厂商 SVD 和生成代码，当前 CI 只检查 workspace 元数据及手写 Rust 文件格式，不声称验证固件或完整 PAC 编译。后续解决可再分发的 SVD / PAC 来源后，再加入可重复的生成与编译 CI。
+由于干净检出不包含厂商 SVD 和生成代码，当前 CI 检查 workspace 元数据、手写 Rust 文件格式和不依赖厂商输入的 IRQ 修补测试，不声称验证固件或完整 PAC 编译。后续解决可再分发的 SVD / PAC 来源后，再加入可重复的生成与编译 CI。
 
 ## 贡献约束
 
