@@ -13,9 +13,9 @@ The initial target is **CVM012x (Cortex-M0+)**. This project is in early bring-u
 | CVM012x SVD → PAC | Passes strict svd2rust generation and compilation checks for `thumbv6m-none-eabi` |
 | PAC register API and `Peripherals::take()` | Integrated |
 | PAC `rt` integration | 32 IRQs added from the SDK header and startup vectors; not hardware-tested |
-| HAL | Embassy `Peri` resources and singleton entry point integrated; no drivers yet |
+| HAL | Embassy `Peri` resources, GPIO input, and async GPIO waits through the shared PORT IRQ implemented; not hardware-tested |
 | Minimal RTT example | Source available; build script and linker configuration still need fixes; not tested on hardware |
-| Embassy executor / time driver / async peripherals | Not integrated yet |
+| Embassy executor / time driver | Not integrated yet; GPIO wait futures use standard Future/Waker interfaces |
 
 Passing compilation checks does not validate register semantics, startup behavior, or hardware operation.
 
@@ -55,14 +55,34 @@ configure clocks, pins, or peripherals. Drivers accept `Peri<'_, T>`; use
 `p.PA00.reborrow()` for a temporary borrow. The optional `defmt` feature enables
 resource formatting.
 
+### GPIO input and interrupts
+
+`gpio::Input::new(pin, pull)` enables the selected port clock and configures the
+pin as an ALT1 digital input. It can replace reset/debug/crystal functions; check
+the actual board and package. It does not configure system clocks.
+
+With HAL features `cvm012x,rt`, bind `PORT => cvm_hal::exti::InterruptHandler`
+using `cvm_hal::bind_interrupts!`, then construct
+`exti::ExtiInput::new(pin, pull, Irqs)`. This supports high/low and edge waits,
+plus `embedded-hal` 1.0 and `embedded-hal-async` 1.0 input traits.
+Each pin has its own interrupt configuration; no STM32-style EXTI channel token
+is required. Cancelling a wait cleans up only its pin, keeping the shared vector
+enabled. This is a one-shot notification interface, not an edge counter.
+
+See the [implementation and Embassy introduction (Chinese)](docs/cvm012x-exti.md)
+for usage, ownership, interrupt binding, cancellation, hardware evidence, and
+the differences from STM32. Firmware startup/linking and board validation remain
+outstanding.
+
 ### Planned HAL layout
 
 Modules will be added when implemented, rather than created as empty scaffolding:
 
 - `lib.rs`: `init(Config)`, peripheral ownership entry point, and PAC export.
 - `clock`: clock configuration and actual peripheral frequencies.
-- `gpio`: input/output, pin ownership, and alternate-function constraints; synchronous first, interrupt support later.
-- `interrupt`: chip IRQs and typed interrupt bindings.
+- `gpio`: synchronous inputs and pin mappings implemented; output drivers remain to be added.
+- `exti`: asynchronous GPIO edge/level waits through the shared PORT IRQ.
+- `interrupt`: typed PORT interrupt bindings; extend to other IRQs with their drivers.
 - `time_driver`: hardware timekeeping and wakeups for `embassy-time-driver`.
 - `uart`, `spi`, `i2c`, etc.: polling paths first, followed by interrupt-driven async APIs.
 
@@ -115,6 +135,7 @@ cargo check -p cvm-pac --features cvm012x
 cargo check -p cvm-pac --features cvm012x,rt
 cargo check -p cvm-pac --no-default-features --features cvm012x
 cargo check -p cvm-hal --features cvm012x
+cargo check -p cvm-hal --features cvm012x,rt,defmt
 ```
 
 In an application's `Cargo.toml`:
@@ -166,9 +187,22 @@ After generating the PAC locally:
 ```sh
 cargo fmt --all -- --check
 cargo clippy -p cvm-pac -p cvm-hal --features cvm012x -- -D warnings
+python3 cvm-hal/tests/check_api.py
 ```
 
-A fresh checkout contains neither the vendor SVD nor generated code. CI therefore checks workspace metadata, handwritten Rust formatting, and IRQ patch regression tests using synthetic inputs; it does not claim to validate firmware or full PAC compilation. Reproducible generation and compilation checks can be added once a redistributable SVD / PAC source is available.
+The API check requires generated PAC files and dependencies fetched by the cargo
+checks above. Host tests run the production EXTI wait engine against simulated
+hardware, without vendor inputs:
+
+```sh
+cargo test --manifest-path cvm-hal/tests/host/Cargo.toml \
+  --target x86_64-unknown-linux-gnu --target-dir target/hal-host-tests --locked
+```
+
+Use your Rust host target on other platforms. The isolated test workspace keeps
+the host critical-section implementation out of firmware dependencies.
+
+A fresh checkout contains neither the vendor SVD nor generated code. CI therefore checks workspace metadata, handwritten Rust formatting, IRQ patch regression tests using synthetic inputs, and the EXTI host tests; it does not claim to validate firmware or full PAC compilation. Reproducible generation and compilation checks can be added once a redistributable SVD / PAC source is available.
 
 ## Contribution guidelines
 

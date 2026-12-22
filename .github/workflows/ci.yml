@@ -17,6 +17,8 @@ jobs:
         run: cargo metadata --no-deps --format-version 1 --locked > /dev/null
       - name: Test IRQ patching without vendor inputs
         run: python3 -m unittest discover -s svd -p 'test_*.py'
+      - name: Test EXTI wait engine without vendor inputs
+        run: cargo test --manifest-path cvm-hal/tests/host/Cargo.toml --target x86_64-unknown-linux-gnu --target-dir target/hal-host-tests --locked
       # Vendor SVD and generated PAC are not distributed with this repository.
       # Check tracked sources without resolving the missing generated modules.
       - name: Check handwritten Rust formatting

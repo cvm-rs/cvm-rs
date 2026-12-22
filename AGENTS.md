@@ -58,6 +58,9 @@
 - `cvm-hal/src/lib.rs` re-exports `Peri` and `PeripheralType`.
 - Resources exposed to drivers use `Peri<'d, T>`. Use `reborrow()` for temporary exclusive access. Do not mistake the copyable underlying resource marker for the ownership-bearing `Peri` wrapper.
 - `cvm_hal::init()` currently acquires HAL resources and reserves the PAC singletons. It does not initialize clocks, GPIO, or other peripherals yet.
+- `gpio::Input::new` configures the selected pin as ALT1 digital input and enables its PORT clock. It does not configure system clocks or restore reset/debug/crystal functions on drop. Verify the actual board before selecting those pins.
+- `exti::ExtiInput` uses per-pin PORT PCR configuration and the shared `PORT` IRQ, not STM32 EXTI channel tokens. Preserve per-pin ownership, W1C handling, cancellation, and shared-vector isolation. See `docs/cvm012x-exti.md` for evidence and limitations.
+- `embassy-hal-internal::interrupt_mod!` supplies typed PORT bindings; the HAL `rt` feature and `bind_interrupts!` connect the actual vector. Async GPIO waits do not require adding an executor or time driver to this crate.
 - Preserve coordination between HAL and PAC acquisition. Do not introduce safe entry points that independently hand out overlapping ownership.
 - The HAL currently pins `embassy-hal-internal` to `=0.5.0`, with `cortex-m` and `prio-bits-2`. Treat internal API upgrades as explicit changes.
 - Keep the optional HAL `defmt` feature wired to both its direct dependency and `embassy-hal-internal/defmt`.
@@ -66,7 +69,7 @@
 
 ## Implementation and verification
 
-- Next hardware work should establish GPIO mappings and a minimal synchronous GPIO driver, with verified startup, memory layout, and clocks for board testing. Extend to polling UART, then interrupt-driven and async drivers as appropriate.
+- GPIO mappings, synchronous input, and async PORT waits are implemented but not hardware-validated. Next hardware work should verify startup, memory layout, clocks, input levels, and shared PORT interrupt behavior on the actual board. Extend to output and polling UART, then other interrupt-driven and async drivers as appropriate.
 - Do not equate compilation with successful firmware linking, flashing, or hardware validation. Report these separately.
 - The existing example still needs its startup/link configuration checked; do not assume it is a working board example.
 - A clean checkout does not contain the vendor SVD or generated PAC. Generate locally before full compilation:
@@ -88,9 +91,13 @@
   cargo fmt --all -- --check
   rustfmt --edition 2021 --check cvm-hal/src/peripherals.rs
   cargo clippy -p cvm-hal --features cvm012x,defmt -- -D warnings
+  cargo check -p cvm-hal --features cvm012x,rt,defmt
+  python3 cvm-hal/tests/check_api.py
+  cargo test --manifest-path cvm-hal/tests/host/Cargo.toml --target x86_64-unknown-linux-gnu --target-dir target/hal-host-tests --locked
   git diff --check
   ```
 
 - For ownership/API changes, verify representative downstream usage and meaningful compile-fail cases, such as consuming one pin twice.
-- CI currently checks source-only metadata, formatting, and IRQ patch tests. It does not perform full vendor-dependent PAC generation or hardware testing.
+- EXTI host tests compile the production wait engine in an isolated workspace with the std critical-section implementation. Never enable this implementation in firmware; use the actual Rust host target when running these tests on another platform.
+- CI currently checks source-only metadata, formatting, IRQ patch tests, and EXTI host tests. It does not perform full vendor-dependent PAC generation or hardware testing.
 - Update the English and Chinese READMEs when public behavior or the development workflow changes. Keep these instructions aligned with intentional architectural changes.

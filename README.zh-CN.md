@@ -13,9 +13,9 @@
 | CVM012x SVD → PAC | 已通过 svd2rust 严格生成及 `thumbv6m-none-eabi` 编译检查 |
 | PAC 寄存器 API、`Peripherals::take()` | 已接入 |
 | PAC `rt` 集成 | 已从 SDK 头文件和启动向量表补齐 32 个 IRQ，尚未上板验证 |
-| HAL | 已接入 Embassy `Peri` 资源模型与单例入口，尚无驱动 |
+| HAL | 已接入 Embassy `Peri`、同步 GPIO 输入及共享 PORT IRQ 的异步等待；尚未上板验证 |
 | 最小 RTT 示例 | 已有源码；构建脚本和链接配置仍待修复，尚未上板验证 |
-| Embassy executor / time driver / async 外设 | 尚未接入 |
+| Embassy executor / time driver | 尚未接入；GPIO 等待使用标准 Future/Waker 接口 |
 
 编译检查通过不等于寄存器语义、启动流程或硬件行为已经验证。
 
@@ -52,14 +52,30 @@ HAL 使用 `embassy-hal-internal = 0.5.0` 的 `peripherals!` 和 `Peri`，资源
 取得 PAC 都会 panic。目前不配置时钟、引脚或外设。驱动接收 `Peri<'_, T>`，
 可使用 `p.PA00.reborrow()` 临时借用资源。可选 `defmt` feature 启用资源格式化。
 
+### GPIO 输入与中断
+
+`gpio::Input::new(pin, pull)` 会打开所选端口时钟，并把引脚配置为 ALT1 数字输入；
+它可能替换 reset/debug/晶振功能，应按实际板卡和封装选择引脚，不会配置系统时钟。
+
+启用 HAL 的 `cvm012x,rt`，通过 `cvm_hal::bind_interrupts!` 绑定
+`PORT => cvm_hal::exti::InterruptHandler`，然后用
+`exti::ExtiInput::new(pin, pull, Irqs)` 创建异步输入。支持高低电平与边沿等待，
+实现 `embedded-hal` 1.0 和 `embedded-hal-async` 1.0 的输入接口。
+各引脚独立配置中断，不需要 STM32 式 EXTI 通道 token；取消等待仅清理自己的引脚，
+共享向量保持启用。这是一次性事件通知接口，不是边沿计数器。
+
+详见 [CVM012x EXTI 实现与 Embassy 入门说明](docs/cvm012x-exti.md)，包括使用方法、
+所有权、中断绑定、取消处理、硬件来源及与 STM32 的区别。启动、链接和板级验证仍待完成。
+
 ### HAL 的规划结构
 
 仅在实现对应功能时增加模块，不预先创建空壳：
 
 - `lib.rs`：`init(Config)`、外设所有权入口、PAC 导出。
 - `clock`：时钟配置及实际外设频率。
-- `gpio`：输入输出、引脚所有权与复用约束，先同步后中断。
-- `interrupt`：芯片 IRQ 及类型化中断绑定。
+- `gpio`：已实现同步输入及引脚映射；输出驱动后续添加。
+- `exti`：通过共享 PORT IRQ 实现异步 GPIO 边沿/电平等待。
+- `interrupt`：已提供 PORT 的类型化中断绑定；其他 IRQ 随对应驱动添加。
 - `time_driver`：对接 `embassy-time-driver` 的硬件时间基准与唤醒。
 - `uart`、`spi`、`i2c` 等：先完成轮询路径，再实现中断驱动的 async API。
 
@@ -112,6 +128,7 @@ cargo check -p cvm-pac --features cvm012x
 cargo check -p cvm-pac --features cvm012x,rt
 cargo check -p cvm-pac --no-default-features --features cvm012x
 cargo check -p cvm-hal --features cvm012x
+cargo check -p cvm-hal --features cvm012x,rt,defmt
 ```
 
 在应用的 `Cargo.toml` 中：
@@ -163,9 +180,21 @@ Python 包名是 `svdtools`，命令名是 `svd`。使用 Python 3.12 是为了�
 ```sh
 cargo fmt --all -- --check
 cargo clippy -p cvm-pac -p cvm-hal --features cvm012x -- -D warnings
+python3 cvm-hal/tests/check_api.py
 ```
 
-由于干净检出不包含厂商 SVD 和生成代码，当前 CI 检查 workspace 元数据、手写 Rust 文件格式和不依赖厂商输入的 IRQ 修补测试，不声称验证固件或完整 PAC 编译。后续解决可再分发的 SVD / PAC 来源后，再加入可重复的生成与编译 CI。
+API 检查需要已生成的 PAC，并先通过上面的 cargo 检查下载依赖。主机测试则直接将
+实际 EXTI 等待代码接到模拟硬件，不依赖厂商文件：
+
+```sh
+cargo test --manifest-path cvm-hal/tests/host/Cargo.toml \
+  --target x86_64-unknown-linux-gnu --target-dir target/hal-host-tests --locked
+```
+
+其他平台请替换成自己的 Rust host target。独立测试 workspace 避免主机临界区实现
+进入固件依赖。
+
+由于干净检出不包含厂商 SVD 和生成代码，当前 CI 检查 workspace 元数据、手写 Rust 文件格式、IRQ 修补测试和 EXTI 主机测试，不声称验证固件或完整 PAC 编译。后续解决可再分发的 SVD / PAC 来源后，再加入可重复的生成与编译 CI。
 
 ## 贡献约束
 

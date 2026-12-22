@@ -9,6 +9,10 @@ repository.workspace = true
 cvm-pac = { workspace = true }
 cortex-m = { workspace = true }
 critical-section = "1.2"
+embassy-sync = "=0.7.2"
+embedded-hal = "1.0"
+embedded-hal-async = "1.0"
+cortex-m-rt = { workspace = true, optional = true }
 # Internal HAL API: keep upgrades explicit.
 embassy-hal-internal = { version = "=0.5.0", features = [
     "cortex-m",
@@ -17,6 +21,7 @@ embassy-hal-internal = { version = "=0.5.0", features = [
 defmt = { version = "1.1.1", optional = true }
 
 [features]
+rt = ["dep:cortex-m-rt", "cvm-pac/rt"]
 defmt = ["dep:defmt", "embassy-hal-internal/defmt"]
 cvm014x = ["cvm-pac/cvm014x"]
 cvm011x = ["cvm-pac/cvm011x"]

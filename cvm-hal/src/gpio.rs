@@ -1,7 +1,15 @@
-use cvm_pac::Reg;
+//! CVM012x GPIO inputs. Pin numbers are port bits, not package pin numbers.
+//!
+//! Constructors select ALT1 and can replace reset/debug/crystal functions.
+//! The caller must select a pin appropriate for the actual board and package.
+use core::convert::Infallible;
+
 use embassy_hal_internal::PeripheralType;
 
-use crate::pac;
+use crate::{pac, Peri};
+
+mod pin_number;
+pub(crate) use pin_number::PinNumber;
 
 #[derive(Copy, Clone)]
 pub(crate) enum GpioBlock {
@@ -38,12 +46,25 @@ impl PortBlock {
             PortBlock::C => pac::PORTC_INST::ptr() as *const _,
         }
     }
+
+    pub(crate) fn regs(self) -> &'static pac::porta_inst::RegisterBlock {
+        // SAFETY: CVM012x PORTA/B/C have the same register layout in the SVD
+        // and SDK port_reg.h. All accesses are volatile through PAC registers.
+        unsafe { &*self.ptr() }
+    }
 }
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Pull {
     None,
     Up,
     Down,
+}
+
+/// Current digital input level.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Level {
+    Low,
+    High,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -72,35 +93,14 @@ pub struct AfType {
     pub drive_strength: DriveStrength,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PinNumber(u8);
-
 impl PinNumber {
     #[inline]
-    pub(crate) const fn new(pin_port: u8) -> Self {
-        Self(pin_port)
-    }
-
-    // Number of the pin within the port (0..15)
-    #[inline]
-    pub(crate) const fn pin(self) -> u8 {
-        self.0 % 16
-    }
-
-    #[inline]
-    pub(crate) const fn port(self) -> u8 {
-        self.0 / 16
-    }
-
-    #[inline]
     pub(crate) fn gpio_block(self) -> GpioBlock {
-        unsafe {
-            match self.port() {
-                0 => GpioBlock::A,
-                1 => GpioBlock::B,
-                2 => GpioBlock::C,
-                _ => unreachable!("invalid GPIO port"),
-            }
+        match self.port() {
+            0 => GpioBlock::A,
+            1 => GpioBlock::B,
+            2 => GpioBlock::C,
+            _ => unreachable!("invalid GPIO port"),
         }
     }
 
@@ -114,6 +114,7 @@ impl PinNumber {
         }
     }
 
+    #[allow(dead_code)] // Retained for the future output driver.
     #[inline]
     pub(crate) fn set_high(self) {
         let mask = 1u32 << self.pin();
@@ -121,6 +122,7 @@ impl PinNumber {
         gpio.psor().write(|w| unsafe { w.bits(mask) });
     }
 
+    #[allow(dead_code)] // Retained for the future output driver.
     #[inline]
     pub(crate) fn set_low(self) {
         let mask = 1u32 << self.pin();
@@ -128,14 +130,90 @@ impl PinNumber {
         gpio.pcor().write(|w| unsafe { w.bits(mask) });
     }
 
+    pub(crate) fn pcr(self) -> &'static pac::porta_inst::PCR {
+        // SAFETY: sealed pin mappings restrict this to A/B/C bits 0..15.
+        // SDK PCR[n] and SVD PCR/PCR_1..PCR_15 are 32-bit registers at
+        // PORT base + 4*n, with identical fields. The SVD does not model an
+        // array. Derive the pointer from the whole block, not a reference to
+        // the first field; never use this view's reset value on another PCR.
+        let ptr = self.port_block().ptr().cast::<u8>();
+        unsafe { &*ptr.wrapping_add(4 * usize::from(self.pin())).cast() }
+    }
+
+    pub(crate) fn is_high(self) -> bool {
+        // SAFETY: GPIOA/B/C share the SDK/SVD layout; only read PDIR here.
+        let gpio = unsafe { &*self.gpio_block().ptr() };
+        gpio.pdir().read().bits() & self.mask() != 0
+    }
+
+    fn configure_input(self, pull: Pull) {
+        critical_section::with(|_| {
+            // SAFETY: the HAL reserves PAC singletons; shared register RMWs
+            // are protected by this critical section. Never reset a port.
+            let pcc = unsafe { &*pac::PCC0_INST::ptr() };
+            macro_rules! enable_port {
+                ($reg:ident) => {
+                    pcc.$reg()
+                        .modify(|_, w| w.swr().clear_bit().cken().set_bit());
+                    let _ = pcc.$reg().read();
+                };
+            }
+            match self.port() {
+                0 => {
+                    enable_port!(porta);
+                }
+                1 => {
+                    enable_port!(portb);
+                }
+                2 => {
+                    enable_port!(portc);
+                }
+                _ => unreachable!("invalid GPIO port"),
+            }
+            let pcc1 = unsafe { &*pac::PCC1_INST::ptr() };
+            pcc1.gpio().modify(|_, w| w.swr().clear_bit());
+            let _ = pcc1.gpio().read();
+
+            let gpio = unsafe { &*self.gpio_block().ptr() };
+            let mask = self.mask();
+            // Switch off output before selecting GPIO, including default
+            // output functions such as PB04. Enable the digital input path.
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            gpio.pidr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            assert!(
+                !self.pcr().read().lock().bit(),
+                "GPIO PCR is locked until reset"
+            );
+            self.pcr().modify(|_, w| {
+                // ISF is W1C: write 0 while updating configuration.
+                w.isf().clear_bit();
+                unsafe {
+                    w.irq_cfg().bits(0);
+                    w.mux().bits(1);
+                }
+                w.aen().clear_bit();
+                w.ode().clear_bit();
+                w.pas_flt().clear_bit();
+                w.pue().bit(matches!(pull, Pull::Up));
+                w.pde().bit(matches!(pull, Pull::Down));
+                w
+            });
+            let port = self.port_block().regs();
+            port.dfer()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            port.isfr().write(|w| unsafe { w.bits(mask) });
+            let _ = port.isfr().read(); // SDK performs a readback after W1C.
+        });
+    }
+
+    #[allow(dead_code)] // Existing alternate-function support for future drivers.
     #[inline(never)]
     pub(crate) fn set_as_af(self, mux: u8, af_type: AfType) {
         debug_assert!(mux <= 7, "PORT PCR MUX is a 3-bit field");
 
-        let n: usize = self.pin() as usize;
-        let b = self.port_block().ptr();
-
-        let pcr = unsafe { &*core::ptr::from_ref((*b).pcr()).add(n) };
+        let pcr = self.pcr();
 
         pcr.modify(|_, w| {
             w.isf().clear_bit();
@@ -143,7 +221,7 @@ impl PinNumber {
                 w.mux().bits(mux);
             }
 
-            w.aen().clear_bit(); // clear IRQ status
+            w.aen().clear_bit(); // Disable analog mode for digital functions.
             w.ode() // PushPull 0 OpenDrain 1
                 .bit(matches!(af_type.output_type, OutputType::OpenDrain));
             w.drv_str() // High 1
@@ -156,14 +234,13 @@ impl PinNumber {
         });
     }
 
+    #[allow(dead_code)]
     #[inline(never)]
     pub(crate) fn set_as_angle(self) {
-        let n = self.pin() as usize;
-        let b = self.port_block().ptr();
-
-        let pcr = unsafe { &*core::ptr::from_ref((*b).pcr()).add(n) };
+        let pcr = self.pcr();
 
         pcr.modify(|_, w| {
+            w.isf().clear_bit(); // Preserve W1C status while changing pin mode.
             w.pde().clear_bit();
             w.pue().clear_bit();
             w.ode().clear_bit();
@@ -178,10 +255,7 @@ impl PinNumber {
 
     #[inline(never)]
     fn get_pull(self) -> Pull {
-        let n = self.pin() as usize;
-        let b = self.port_block().ptr();
-
-        let pcr = unsafe { &*core::ptr::from_ref((*b).pcr()).add(n) };
+        let pcr = self.pcr();
 
         let pcr = pcr.read();
         match (pcr.pue().bit(), pcr.pde().bit()) {
@@ -191,6 +265,7 @@ impl PinNumber {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn sete_as_disconnect(self) {
         self.set_as_angle();
@@ -207,7 +282,7 @@ impl core::fmt::Display for PinNumber {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let port = char::from(b'A' + self.port());
         let pin = self.pin();
-        write!(f, "P{port}{pin}")
+        write!(f, "P{port}{pin:02}")
     }
 }
 
@@ -216,7 +291,7 @@ impl defmt::Format for PinNumber {
     fn format(&self, fmt: defmt::Formatter) {
         let port = char::from(b'A' + self.port());
         let pin = self.pin();
-        defmt::write!(fmt, "P{}{}", port, pin)
+        defmt::write!(fmt, "P{}{=u8:02}", port, pin)
     }
 }
 
@@ -224,13 +299,9 @@ pub(crate) trait SealedPin {
     fn pin_number(&self) -> PinNumber;
 }
 
-// #[allow(private_bounds)]
-// pub trait ExtiPin: PeripheralType + SealedPin {
-//     todo!()
-// }
-
-#[allow(dead_code)]
-pub trait Pin: PeripheralType + SealedPin + Sized + 'static {
+/// A pin from the reviewed CVM012x LQFP-48 resource list.
+#[allow(private_bounds)]
+pub trait Pin: PeripheralType + SealedPin + Into<AnyPin> + Sized + 'static {
     #[inline]
     fn pin(&self) -> u8 {
         self.pin_number().pin()
@@ -239,5 +310,101 @@ pub trait Pin: PeripheralType + SealedPin + Sized + 'static {
     #[inline]
     fn port(&self) -> u8 {
         self.pin_number().port()
+    }
+}
+
+/// A type-erased pin marker. Ownership is carried by `Peri<AnyPin>`.
+#[derive(Copy, Clone, Debug)]
+pub struct AnyPin {
+    number: PinNumber,
+}
+
+impl PeripheralType for AnyPin {}
+impl SealedPin for AnyPin {
+    fn pin_number(&self) -> PinNumber {
+        self.number
+    }
+}
+impl Pin for AnyPin {}
+
+macro_rules! impl_pin {
+    ($port:expr; $($name:ident: $bit:expr),+ $(,)?) => { $(
+        impl SealedPin for crate::peripherals::$name {
+            fn pin_number(&self) -> PinNumber { PinNumber::new($port * 16 + $bit) }
+        }
+        impl Pin for crate::peripherals::$name {}
+        impl From<crate::peripherals::$name> for AnyPin {
+            fn from(pin: crate::peripherals::$name) -> Self {
+                Self { number: pin.pin_number() }
+            }
+        }
+    )+ };
+}
+
+// CVM012x PinMux V1.2, PinMux worksheet: ALT1 is GPIO for each of these pins.
+impl_pin!(0; PA00: 0, PA01: 1, PA02: 2, PA03: 3, PA04: 4, PA05: 5, PA06: 6,
+    PA07: 7, PA08: 8, PA09: 9, PA10: 10, PA11: 11, PA12: 12);
+impl_pin!(1; PB00: 0, PB01: 1, PB02: 2, PB03: 3, PB04: 4, PB05: 5, PB06: 6,
+    PB07: 7, PB08: 8, PB09: 9, PB10: 10, PB11: 11, PB12: 12, PB13: 13, PB14: 14, PB15: 15);
+impl_pin!(2; PC00: 0, PC01: 1, PC02: 2, PC03: 3, PC04: 4, PC05: 5, PC06: 6,
+    PC07: 7, PC08: 8, PC09: 9, PC10: 10, PC11: 11, PC12: 12, PC13: 13);
+
+/// A synchronous GPIO input with exclusive ownership of its pin.
+///
+/// Dropping an input leaves its input configuration in place. A later driver
+/// must configure the pin for its own use; no reset/debug function is restored.
+pub struct Input<'d> {
+    pin: Peri<'d, AnyPin>,
+}
+
+impl<'d> Input<'d> {
+    /// Select ALT1 GPIO input, configure pull, and enable the port clock.
+    ///
+    /// This disables this pin's IRQ/DMA requests and filters. It does not set
+    /// up the system clock. Check the actual package and board before using
+    /// reset, debug or crystal pins (PA04..PA08, PB03..PB05).
+    ///
+    /// # Panics
+    /// Panics if this pin's PCR configuration is locked until reset.
+    pub fn new(pin: Peri<'d, impl Pin>, pull: Pull) -> Self {
+        let pin = pin.into();
+        pin.pin_number().configure_input(pull);
+        Self { pin }
+    }
+
+    pub(crate) fn number(&self) -> PinNumber {
+        self.pin.pin_number()
+    }
+
+    /// Read the digital input level.
+    pub fn is_high(&self) -> bool {
+        self.number().is_high()
+    }
+
+    /// Read whether the input is low.
+    pub fn is_low(&self) -> bool {
+        !self.is_high()
+    }
+
+    /// Read the digital input level.
+    pub fn level(&self) -> Level {
+        if self.is_high() {
+            Level::High
+        } else {
+            Level::Low
+        }
+    }
+}
+
+impl embedded_hal::digital::ErrorType for Input<'_> {
+    type Error = Infallible;
+}
+
+impl embedded_hal::digital::InputPin for Input<'_> {
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(Input::is_high(self))
+    }
+    fn is_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(Input::is_low(self))
     }
 }
