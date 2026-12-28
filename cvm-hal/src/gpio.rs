@@ -2,14 +2,176 @@
 //!
 //! Constructors select ALT1 and can replace reset/debug/crystal functions.
 //! The caller must select a pin appropriate for the actual board and package.
-use core::convert::Infallible;
+use core::{convert::Infallible, marker::PhantomData};
 
+use cvm_pac::crc_inst::dr;
 use embassy_hal_internal::PeripheralType;
 
 use crate::{pac, Peri};
 
 mod pin_number;
 pub(crate) use pin_number::PinNumber;
+
+#[derive(Debug)]
+pub struct Flex<'d> {
+    pub(crate) pin: PinNumber,
+    _phantom: PhantomData<&'d mut ()>,
+}
+
+impl<'d> Flex<'d> {
+    #[inline]
+    pub fn new(pin: Peri<'d, impl Pin>) -> Self {
+        Self {
+            pin: pin.pin_number(),
+            _phantom: PhantomData,
+        }
+    }
+
+    pub const unsafe fn clone_unchecked(&self) -> Flex<'d> {
+        Flex {
+            pin: self.pin,
+            _phantom: PhantomData,
+        }
+    }
+
+    #[inline(never)]
+    pub fn set_as_input(&mut self, pull: Pull) {
+        critical_section::with(|_| {
+            let gpio = unsafe { &*self.pin.gpio_block().ptr() };
+            let mask = self.pin.mask();
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            gpio.pidr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            assert!(
+                !self.pin.pcr().read().lock().bit(),
+                "GPIO PCR is locked until reset"
+            );
+            self.pin.pcr().modify(|_, w| {
+                w.isf().clear_bit();
+                unsafe {
+                    w.irq_cfg().bits(0);
+                    w.mux().bits(1);
+                }
+                w.aen().clear_bit();
+                w.ode().clear_bit();
+                w.pas_flt().clear_bit();
+                w.pue().bit(matches!(pull, Pull::Up));
+                w.pde().bit(matches!(pull, Pull::Down));
+                w
+            });
+            let port = self.pin.port_block().regs();
+            port.dfer()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            port.isfr().write(|w| unsafe { w.bits(mask) });
+            let _ = port.isfr().read();
+        })
+    }
+
+    #[inline(never)]
+    pub fn set_as_output(&mut self, pull: Pull) {}
+
+    #[inline(never)]
+    pub fn set_as_input_output_pull(&mut self, drv: DriveStrength, slew: SlewRate, pull: Pull) {
+        critical_section::with(|_| {
+            let gpio = unsafe { &*self.pin.gpio_block().ptr() };
+            let port = self.pin.port_block().regs();
+            let mask = self.pin.mask();
+
+            assert!(
+                !self.pin.pcr().read().lock().bit(),
+                "GPIO PCR is locked until reset"
+            );
+
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+
+            gpio.pidr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            self.pin.pcr().modify(|_, w| {
+                w.isf().clear_bit();
+                unsafe {
+                    w.irq_cfg().bits(0);
+                    w.mux().bits(1);
+                }
+
+                w.aen().clear_bit();
+                w.ode().set_bit();
+                w.pas_flt().clear_bit();
+                w.drv_str().bit(matches!(drv, DriveStrength::High));
+                w.sr().bit(matches!(slew, SlewRate::High));
+                w.pue().bit(matches!(pull, Pull::Up));
+                w.pde().bit(matches!(pull, Pull::Down));
+
+                w
+            });
+
+            port.dfer()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+
+            port.isfr().write(|w| unsafe { w.bits(mask) });
+            let _ = port.isfr().read();
+
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
+        });
+    }
+
+    #[inline]
+    pub fn set_as_analog(&mut self) {
+        critical_section::with(|_| {
+            let gpio = unsafe { &*self.pin.gpio_block().ptr() };
+            let port = self.pin.port_block().regs();
+            let mask = self.pin.mask();
+
+            assert!(
+                !self.pin.pcr().read().lock().bit(),
+                "GPIO PCR is locked until reset"
+            );
+
+            gpio.pidr()
+                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
+
+            self.pin.pcr().modify(|_, w| {
+                w.isf().clear_bit();
+                unsafe {
+                    w.irq_cfg().bits(0);
+                    w.mux().bits(0);
+                }
+
+                w.pde().clear_bit();
+                w.pue().clear_bit();
+                w.pas_flt().clear_bit();
+                w.aen().set_bit();
+                w.ode().clear_bit();
+
+                w
+            });
+
+            port.dfer()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+
+            port.isfr().write(|w| unsafe { w.bits(mask) });
+            let _ = port.isfr().read();
+
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
+        })
+    }
+
+    #[inline]
+    pub fn set_as_disconnected(&mut self) {
+        self.set_as_analog();
+    }
+
+    #[inline]
+    pub fn is_disconnected(&self) -> bool {
+        let gpio = unsafe { &*self.pin.gpio_block().ptr() };
+        let mask = self.pin.mask();
+
+        critical_section::with(|_| self.pin.pcr().read())
+    }
+}
 
 #[derive(Copy, Clone)]
 pub(crate) enum GpioBlock {
@@ -53,6 +215,37 @@ impl PortBlock {
         unsafe { &*self.ptr() }
     }
 }
+
+#[derive(Debug, Clone, Copy)]
+pub enum DriveStrength {
+    Low,
+    High,
+}
+
+impl DriveStrength {
+    const fn to_drv_str(self) -> bool {
+        match self {
+            Self::Low => false,
+            Self::High => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum SlewRate {
+    Low,
+    High,
+}
+
+impl SlewRate {
+    const fn to_sr(self) -> bool {
+        match self {
+            Self::Low => false,
+            Self::High => true,
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Pull {
     None,
@@ -71,18 +264,6 @@ pub enum Level {
 pub enum OutputType {
     PushPull,
     OpenDrain,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum SlewRate {
-    Slow,
-    Fast,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum DriveStrength {
-    Low,
-    High,
 }
 
 #[derive(Copy, Clone)]
@@ -226,7 +407,7 @@ impl PinNumber {
                 .bit(matches!(af_type.output_type, OutputType::OpenDrain));
             w.drv_str() // High 1
                 .bit(matches!(af_type.drive_strength, DriveStrength::High));
-            w.sr().bit(matches!(af_type.slew_rate, SlewRate::Fast)); // Fast 1
+            w.sr().bit(matches!(af_type.slew_rate, SlewRate::High)); // Fast 1
             w.pue().bit(matches!(af_type.pull, Pull::Up)); // Pull Up 1
             w.pde().bit(matches!(af_type.pull, Pull::Down)); // Pull Down 1
 
