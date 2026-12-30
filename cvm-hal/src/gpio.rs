@@ -73,8 +73,7 @@ impl<'d> Flex<'d> {
         critical_section::with(|_| {
             let gpio = unsafe { &*self.pin.gpio_block().ptr() };
             let mask = self.pin.mask();
-            gpio.pddr()
-                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
+
             gpio.pidr()
                 .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
             assert!(
@@ -87,6 +86,8 @@ impl<'d> Flex<'d> {
                     w.irq_cfg().bits(0);
                     w.mux().bits(1);
                 }
+                w.pue().clear_bit();
+                w.pde().clear_bit();
                 w.aen().clear_bit();
                 w.ode().clear_bit();
                 w.pas_flt().clear_bit();
@@ -94,11 +95,61 @@ impl<'d> Flex<'d> {
                 w.drv_str().bit(matches!(drv_str, DriveStrength::High));
                 w
             });
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
         })
     }
 
     #[inline(never)]
-    pub fn set_as_input_output_pull(&mut self, drv: DriveStrength, slew: SlewRate, pull: Pull) {
+    pub fn set_as_input_output(&mut self, drv_str: DriveStrength, slew_rate: SlewRate) {
+        critical_section::with(|_| {
+            let gpio = unsafe { &*self.pin.gpio_block().ptr() };
+            let port = self.pin.port_block().regs();
+            let mask = self.pin.mask();
+
+            assert!(
+                !self.pin.pcr().read().lock().bit(),
+                "GPIO PCR is locked until reset"
+            );
+
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+
+            gpio.pidr()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            self.pin.pcr().modify(|r, w| {
+                w.isf().clear_bit();
+                unsafe {
+                    w.irq_cfg().bits(0);
+                    w.mux().bits(1);
+                }
+
+                w.aen().clear_bit();
+                w.ode().set_bit();
+                w.pas_flt().clear_bit();
+                w.drv_str().bit(matches!(drv_str, DriveStrength::High));
+                w.sr().bit(matches!(slew_rate, SlewRate::High));
+
+                w
+            });
+
+            port.dfer()
+                .modify(|r, w| unsafe { w.bits(r.bits() & !mask) });
+            port.isfr().write(|w| unsafe { w.bits(mask) });
+            let _ = port.isfr().read();
+
+            gpio.pddr()
+                .modify(|r, w| unsafe { w.bits(r.bits() | mask) });
+        })
+    }
+
+    #[inline(never)]
+    pub fn set_as_input_output_pull(
+        &mut self,
+        drv_str: DriveStrength,
+        slew_rate: SlewRate,
+        pull: Pull,
+    ) {
         critical_section::with(|_| {
             let gpio = unsafe { &*self.pin.gpio_block().ptr() };
             let port = self.pin.port_block().regs();
@@ -124,8 +175,8 @@ impl<'d> Flex<'d> {
                 w.aen().clear_bit();
                 w.ode().set_bit();
                 w.pas_flt().clear_bit();
-                w.drv_str().bit(matches!(drv, DriveStrength::High));
-                w.sr().bit(matches!(slew, SlewRate::High));
+                w.drv_str().bit(matches!(drv_str, DriveStrength::High));
+                w.sr().bit(matches!(slew_rate, SlewRate::High));
                 w.pue().bit(matches!(pull, Pull::Up));
                 w.pde().bit(matches!(pull, Pull::Down));
 
@@ -586,7 +637,7 @@ impl PinNumber {
 
     #[allow(dead_code)]
     #[inline(never)]
-    pub(crate) fn set_as_angle(self) {
+    pub(crate) fn set_as_analog(self) {
         let pcr = self.pcr();
 
         pcr.modify(|_, w| {
@@ -594,7 +645,7 @@ impl PinNumber {
             w.pde().clear_bit();
             w.pue().clear_bit();
             w.ode().clear_bit();
-            w.aen().clear_bit();
+            w.aen().set_bit();
 
             unsafe {
                 w.mux().bits(0);
@@ -618,7 +669,7 @@ impl PinNumber {
     #[allow(dead_code)]
     #[inline]
     pub(crate) fn sete_as_disconnect(self) {
-        self.set_as_angle();
+        self.set_as_analog();
     }
 
     #[allow(unused)]
@@ -761,8 +812,137 @@ impl<'d> Output<'d> {
             Level::High => pin.set_high(),
             Level::Low => pin.set_low(),
         }
-        pin.set_as_output(pull);
+        pin.set_as_output(drv_str, slew_rate);
         Self { pin }
+    }
+
+    #[inline]
+    pub fn set_high(&mut self) {
+        self.pin.set_high();
+    }
+
+    #[inline]
+    pub fn set_low(&mut self) {
+        self.pin.set_low();
+    }
+
+    #[inline]
+    pub fn set_level(&mut self, level: Level) {
+        self.pin.set_level(level);
+    }
+
+    #[inline]
+    pub fn is_set_high(&self) -> bool {
+        self.pin.is_set_high()
+    }
+
+    #[inline]
+    pub fn is_set_low(&self) -> bool {
+        self.pin.is_set_low()
+    }
+
+    #[inline]
+    pub fn output_level(&self) -> Level {
+        self.pin.output_level()
+    }
+
+    #[inline]
+    pub fn toggle(&mut self) {
+        self.pin.toggle();
+    }
+
+    #[inline]
+    pub fn persist(self) {
+        self.pin.persist();
+    }
+}
+
+pub struct OutputOpenDrain<'d> {
+    pub(crate) pin: Flex<'d>,
+}
+
+impl<'d> OutputOpenDrain<'d> {
+    #[inline]
+    pub fn new(
+        pin: Peri<'d, impl Pin>,
+        initial_output: Level,
+        drv_str: DriveStrength,
+        slew_rate: SlewRate,
+    ) -> Self {
+        let mut pin = Flex::new(pin);
+        match initial_output {
+            Level::High => pin.set_high(),
+            Level::Low => pin.set_low(),
+        }
+        pin.set_as_input_output(drv_str, slew_rate);
+        Self { pin }
+    }
+
+    #[inline]
+    pub fn new_pull(
+        pin: Peri<'d, impl Pin>,
+        initial_output: Level,
+        drv_str: DriveStrength,
+        slew_rate: SlewRate,
+        pull: Pull,
+    ) -> Self {
+        let mut pin = Flex::new(pin);
+        match initial_output {
+            Level::High => pin.set_high(),
+            Level::Low => pin.set_low(),
+        }
+        pin.set_as_input_output_pull(drv_str, slew_rate, pull);
+        Self { pin }
+    }
+
+    #[inline]
+    pub fn is_high(&self) -> bool {
+        !self.is_low()
+    }
+
+    #[inline]
+    pub fn is_low(&self) -> bool {
+        self.pin.is_low()
+    }
+
+    #[inline]
+    pub fn set_high(&self) {
+        self.pin.set_high();
+    }
+
+    #[inline]
+    pub fn set_low(&self) {
+        self.pin.set_low();
+    }
+
+    #[inline]
+    pub fn level(&self) -> Level {
+        self.pin.level()
+    }
+
+    #[inline]
+    pub fn is_set_high(&self) -> bool {
+        self.pin.is_set_high()
+    }
+
+    #[inline]
+    pub fn is_set_low(&self) -> bool {
+        self.pin.is_set_low()
+    }
+
+    #[inline]
+    pub fn output_level(&self) -> Level {
+        self.pin.output_level()
+    }
+
+    #[inline]
+    pub fn toggle(&mut self) {
+        self.pin.toggle();
+    }
+
+    #[inline]
+    pub fn persist(self) {
+        self.pin.persist();
     }
 }
 
@@ -770,7 +950,7 @@ impl embedded_hal::digital::ErrorType for Input<'_> {
     type Error = Infallible;
 }
 
-impl embedded_hal::digital::InputPin for Input<'_> {
+impl<'d> embedded_hal::digital::InputPin for Input<'_> {
     fn is_high(&mut self) -> Result<bool, Self::Error> {
         Ok(Input::is_high(self))
     }
