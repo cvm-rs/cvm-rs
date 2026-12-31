@@ -4,7 +4,6 @@
 //! The caller must select a pin appropriate for the actual board and package.
 use core::{convert::Infallible, marker::PhantomData};
 
-use cvm_pac::crc_inst::dr;
 use embassy_hal_internal::PeripheralType;
 
 use crate::{pac, Peri};
@@ -774,8 +773,13 @@ impl<'d> Input<'d> {
         Self { pin }
     }
 
-    pub fn number(&self) -> PinNumber {
+    pub(crate) fn number(&self) -> PinNumber {
         self.pin.pin
+    }
+
+    #[inline]
+    pub const fn from_flex(pin: Flex<'d>) -> Self {
+        Self { pin }
     }
 
     /// Read the digital input level.
