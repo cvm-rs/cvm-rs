@@ -71,7 +71,7 @@
 
 - GPIO mappings, synchronous input, and async PORT waits are implemented but not hardware-validated. Next hardware work should verify startup, memory layout, clocks, input levels, and shared PORT interrupt behavior on the actual board. Extend to output and polling UART, then other interrupt-driven and async drivers as appropriate.
 - Do not equate compilation with successful firmware linking, flashing, or hardware validation. Report these separately.
-- The existing example still needs its startup/link configuration checked; do not assume it is a working board example.
+- The hello example links for standalone CVM0128 Flash with the PAC vectors and cortex-m-rt zero-init-ram. Preserve stack-free pre-init before SRAM ECC initialization. Cold boot and RTT still require board validation.
 - A clean checkout does not contain the vendor SVD or generated PAC. Generate locally before full compilation:
 
   ```sh

@@ -14,7 +14,7 @@
 | PAC 寄存器 API、`Peripherals::take()` | 已接入 |
 | PAC `rt` 集成 | 已从 SDK 头文件和启动向量表补齐 32 个 IRQ，尚未上板验证 |
 | HAL | 已接入 Embassy `Peri`、同步 GPIO 输入及共享 PORT IRQ 的异步等待；尚未上板验证 |
-| 最小 RTT 示例 | 已有源码；构建脚本和链接配置仍待修复，尚未上板验证 |
+| 最小 RTT 示例 | 已链接并检查 CVM0128 Flash ELF，尚未上板验证 |
 | Embassy executor / time driver | 尚未接入；GPIO 等待使用标准 Future/Waker 接口 |
 
 编译检查通过不等于寄存器语义、启动流程或硬件行为已经验证。
@@ -65,7 +65,7 @@ HAL 使用 `embassy-hal-internal = 0.5.0` 的 `peripherals!` 和 `Peri`，资源
 共享向量保持启用。这是一次性事件通知接口，不是边沿计数器。
 
 详见 [CVM012x EXTI 实现与 Embassy 入门说明](docs/cvm012x-exti.md)，包括使用方法、
-所有权、中断绑定、取消处理、硬件来源及与 STM32 的区别。启动、链接和板级验证仍待完成。
+所有权、中断绑定、取消处理、硬件来源及与 STM32 的区别。仍需上板验证。
 
 ### HAL 的规划结构
 
@@ -161,11 +161,29 @@ svd interrupts CVA_MCU_SDK_M01xx_2/utilities/SVD/CVM012x.svd
 
 Python 包名是 `svdtools`，命令名是 `svd`。使用 Python 3.12 是为了兼容该版本依赖的 lxml 4.x。
 
-## Bring-up 顺序
+## CVM0128 Flash 启动
+
+生成 PAC 后，在仓库根目录构建独立的 Flash 镜像。示例的 `cvm012x` feature 使用
+**CVM0128 专用布局**，不适用于其他型号或带 Bootloader 偏移的应用。
+
+```sh
+cargo build --locked -p cvm-examples --bin hello --release
+arm-none-eabi-objdump -h -s -j .vector_table target/thumbv6m-none-eabi/release/hello
+```
+
+`examples/memory.x` 依据 SDK 的 `platform/devices/CVM012x/linker/CVM0128_flash.ld`
+配置 224 KiB Flash 和 16 KiB 连续 SRAM。示例不用 SDK 的可选自定义段。
+向量表保留在 Flash 地址 0，占 0xC0 字节。首字为栈顶 0x20004000，第二字指向
+Thumb 模式的 Reset。32 个外部中断向量由 PAC 提供。
+
+参照 `drivers/cpu/startup/startup_M012x.S`，`hello` 在使用栈前屏蔽可屏蔽中断，
+由 `cortex-m-rt/zero-init-ram` 逐字清零全部 SRAM 以初始化 ECC（包括 `.uninit`），
+再从 Flash 复制 `.data`，进入 Rust 入口后恢复中断。示例沿用复位时钟，未移植
+SDK 的分频、Flash 预取和 `SystemInit` 时钟切换，也未配置看门狗。
 
 1. 确定完整芯片型号、封装、开发板、调试器及测试引脚。
-2. 核对 `examples/memory.x`，修复示例构建脚本及链接配置。
-3. 对照厂商启动代码确认看门狗、ECC 和复位时钟要求；部分工作可能必须早于普通 Rust 入口执行。
+2. 检查 ELF 的向量表、复位入口和 RAM 边界。
+3. 上板核实冷启动、ECC、看门狗和复位时钟行为。
 4. 烧录最小程序，确认能稳定进入入口、输出 RTT。
 5. 用 PAC 验证 GPIO，再封装同步 HAL。
 6. 验证已补齐的 IRQ 向量绑定与实际中断行为。

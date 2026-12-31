@@ -14,7 +14,7 @@ The initial target is **CVM012x (Cortex-M0+)**. This project is in early bring-u
 | PAC register API and `Peripherals::take()` | Integrated |
 | PAC `rt` integration | 32 IRQs added from the SDK header and startup vectors; not hardware-tested |
 | HAL | Embassy `Peri` resources, GPIO input, and async GPIO waits through the shared PORT IRQ implemented; not hardware-tested |
-| Minimal RTT example | Source available; build script and linker configuration still need fixes; not tested on hardware |
+| Minimal RTT example | CVM0128 Flash ELF linked and inspected, awaiting board validation |
 | Embassy executor / time driver | Not integrated yet; GPIO wait futures use standard Future/Waker interfaces |
 
 Passing compilation checks does not validate register semantics, startup behavior, or hardware operation.
@@ -71,8 +71,7 @@ enabled. This is a one-shot notification interface, not an edge counter.
 
 See the [implementation and Embassy introduction (Chinese)](docs/cvm012x-exti.md)
 for usage, ownership, interrupt binding, cancellation, hardware evidence, and
-the differences from STM32. Firmware startup/linking and board validation remain
-outstanding.
+the differences from STM32. Board validation remains outstanding.
 
 ### Planned HAL layout
 
@@ -168,11 +167,33 @@ svd interrupts CVA_MCU_SDK_M01xx_2/utilities/SVD/CVM012x.svd
 
 The Python package is named `svdtools`, but its CLI is `svd`. Python 3.12 is used for compatibility with this release's lxml 4.x dependency.
 
-## Bring-up sequence
+## CVM0128 Flash bring-up
+
+After generating the PAC, build the standalone Flash image from the repository
+root. The example's `cvm012x` feature uses a **CVM0128-only layout**. Other
+variants and applications at a bootloader offset need their own layouts.
+
+```sh
+cargo build --locked -p cvm-examples --bin hello --release
+arm-none-eabi-objdump -h -s -j .vector_table target/thumbv6m-none-eabi/release/hello
+```
+
+`examples/memory.x` follows the SDK's `platform/devices/CVM012x/linker/CVM0128_flash.ld`
+with 224 KiB of Flash and 16 KiB of contiguous SRAM. The optional SDK custom
+section is unused. The 0xC0-byte vector table stays in Flash at address zero.
+Its first word is the initial stack pointer 0x20004000 and its second points
+to the Thumb Reset handler. The PAC supplies all 32 external interrupt vectors.
+
+Following `drivers/cpu/startup/startup_M012x.S`, `hello` masks configurable
+interrupts before using the stack. The `cortex-m-rt/zero-init-ram` feature
+clears all SRAM word by word for ECC, including `.uninit`. The runtime copies
+`.data` from Flash before the Rust entry point re-enables interrupts. The
+example retains the reset clock and skips the SDK divider changes, Flash
+prefetch setup and `SystemInit` clock switch. It leaves the watchdog untouched.
 
 1. Identify the exact chip, package, board, debug probe, and test pins.
-2. Verify `examples/memory.x` and fix the example build script and linker configuration.
-3. Check watchdog, ECC, and reset-clock requirements against vendor startup code. Some initialization may need to run before the normal Rust entry point.
+2. Inspect the ELF vectors, reset entry and RAM bounds.
+3. Verify cold boot, ECC, watchdog and reset-clock behavior on the board.
 4. Flash a minimal program and verify reliable entry and RTT output.
 5. Validate GPIO through the PAC, then wrap it in a synchronous HAL.
 6. Validate the added IRQ vector bindings and actual interrupt behavior.

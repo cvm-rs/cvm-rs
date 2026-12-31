@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 cortex-m = { workspace = true }
-cortex-m-rt = { workspace = true }
+cortex-m-rt = { workspace = true, features = ["zero-init-ram"] }
 cvm-pac = { workspace = true }
 cvm-hal = { workspace = true }
 defmt = { workspace = true, features = ["encoding-rzcobs"] }
@@ -17,7 +17,7 @@ panic-halt = { workspace = true }
 
 [features]
 default = ["cvm012x"]
-cvm012x = ["cvm-pac/cvm012x", "cvm-hal/cvm012x"]
+cvm012x = ["cvm-pac/cvm012x", "cvm-hal/cvm012x", "cvm-hal/rt"]
 cvm011x = ["cvm-pac/cvm011x", "cvm-hal/cvm011x"]
 cvm014x = ["cvm-pac/cvm014x", "cvm-hal/cvm014x"]
 

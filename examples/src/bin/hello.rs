@@ -1,20 +1,30 @@
-//! Minimal bring-up example.
-//!
-//! Prints over RTT and busy-loops. It touches no peripheral, so it is the first
-//! thing to run once `examples/memory.x` is filled in and the debug probe is
-//! set up. The delay is a raw loop because the system clock is not configured
-//! yet.
+//! CVM0128 Flash bring-up. Use the reset clock and an uncalibrated RTT loop.
 
 #![no_std]
 #![no_main]
 
 use cortex_m_rt::entry;
+use cvm_pac as _; // Link the device interrupt vectors even without peripheral access.
 use defmt_rtt as _;
 use panic_halt as _;
 
+// Match the SDK's Flash startup interrupt mask. Even an empty Rust
+// function can push registers before zero-init-ram initializes SRAM ECC.
+core::arch::global_asm!(
+    ".section .text.__pre_init,\"ax\",%progbits",
+    ".thumb_func",
+    ".global __pre_init",
+    "__pre_init:",
+    "cpsid i",
+    "bx lr",
+);
+
 #[entry]
 fn main() -> ! {
-    defmt::println!("Hello from CVM012x!");
+    // SAFETY: Reset has initialized SRAM and copied .data. This pairs with
+    // the mask in __pre_init, before any application critical section.
+    unsafe { cortex_m::interrupt::enable() };
+    defmt::println!("Hello from CVM0128!");
 
     let mut ticks: u32 = 0;
     loop {
