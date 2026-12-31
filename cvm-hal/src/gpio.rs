@@ -774,6 +774,10 @@ impl<'d> Input<'d> {
         Self { pin }
     }
 
+    pub fn number(&self) -> PinNumber {
+        self.pin.pin
+    }
+
     /// Read the digital input level.
     pub fn is_high(&self) -> bool {
         self.pin.is_high()
@@ -956,5 +960,75 @@ impl<'d> embedded_hal::digital::InputPin for Input<'_> {
     }
     fn is_low(&mut self) -> Result<bool, Self::Error> {
         Ok(Input::is_low(self))
+    }
+}
+
+impl embedded_hal::digital::ErrorType for OutputOpenDrain<'_> {
+    type Error = Infallible;
+}
+
+impl embedded_hal::digital::OutputPin for OutputOpenDrain<'_> {
+    #[inline]
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        OutputOpenDrain::set_high(self);
+        Ok(())
+    }
+
+    #[inline]
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        OutputOpenDrain::set_low(self);
+        Ok(())
+    }
+}
+
+impl embedded_hal::digital::StatefulOutputPin for OutputOpenDrain<'_> {
+    #[inline]
+    fn is_set_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(OutputOpenDrain::is_set_high(self))
+    }
+
+    #[inline]
+    fn is_set_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(OutputOpenDrain::is_set_low(self))
+    }
+}
+
+impl embedded_hal::digital::ErrorType for Flex<'_> {
+    type Error = Infallible;
+}
+
+impl embedded_hal::digital::InputPin for Flex<'_> {
+    #[inline]
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(Flex::is_high(self))
+    }
+
+    #[inline]
+    fn is_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(Flex::is_low(self))
+    }
+}
+
+impl embedded_hal::digital::OutputPin for Flex<'_> {
+    #[inline]
+    fn set_high(&mut self) -> Result<(), Self::Error> {
+        Ok(Flex::set_high(self))
+    }
+
+    #[inline]
+    fn set_low(&mut self) -> Result<(), Self::Error> {
+        Ok(Flex::set_low(self))
+    }
+}
+
+impl embedded_hal::digital::StatefulOutputPin for Flex<'_> {
+    #[inline]
+    fn is_set_high(&mut self) -> Result<bool, Self::Error> {
+        Ok(Flex::is_set_high(self))
+    }
+
+    #[inline]
+    fn is_set_low(&mut self) -> Result<bool, Self::Error> {
+        Ok(Flex::is_set_low(self))
     }
 }
